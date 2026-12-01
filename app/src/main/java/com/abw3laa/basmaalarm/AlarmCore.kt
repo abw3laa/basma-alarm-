@@ -73,10 +73,15 @@ object AlarmPrefs {
         val target = schedule(c, scheduleId) ?: return false
         val occurrence = AppointmentOccurrence(target.id, target.name, LocalDate.ofEpochDay(baseDay), 0)
         if (!AppointmentRules.canConfirm(occurrence, LocalDate.now())) return false
-        return ScheduleRepository.markCompleted(c, target.id, baseDay, method)
+        if (!ScheduleRepository.markCompleted(c, target.id, baseDay, method)) return false
+        AlarmScheduler.cancelCompleted(c, target, baseDay)
+        dismissPlayback(c, target.id, baseDay)
+        return true
     }
     fun clearSchedule(c: Context, id: String? = null) {
         val target = schedule(c, id) ?: return
+        AlarmScheduler.cancelSchedule(c, target)
+        dismissPlayback(c, target.id)
         ScheduleRepository.delete(c, target.id)
     }
 }
@@ -101,10 +106,11 @@ object AlarmScheduler {
         return PendingIntent.getBroadcast(c, id, intent, flags)
     }
 
-    private fun cancelOccurrence(c: Context, manager: AlarmManager, schedule: FingerprintSchedule, baseDay: Long) {
+    private fun cancelOccurrence(c: Context, manager: AlarmManager, schedule: FingerprintSchedule, baseDay: Long, preserveDeferred: Boolean = false) {
         for (day in 0..2) {
             val epoch = baseDay + day
             pending(c, schedule, baseDay, epoch, day + 1, ACTION_FIRE, noCreate = true)?.let { manager.cancel(it); it.cancel() }
+            if (preserveDeferred && baseDay !in schedule.completedEpochDays) continue
             pending(c, schedule, baseDay, epoch, day + 1, ACTION_FIRE, repeated = true, noCreate = true)?.let { manager.cancel(it); it.cancel() }
             pending(c, schedule, baseDay, baseDay, day + 1, ACTION_FIRE, snooze = true, noCreate = true)?.let { manager.cancel(it); it.cancel() }
             // Remove pre-fix snoozes, whose identity included the day on which they were created.
@@ -116,24 +122,30 @@ object AlarmScheduler {
         pending(c, schedule, baseDay, preDay, 0, ACTION_PRE_NOTICE, noCreate = true)?.let { manager.cancel(it); it.cancel() }
     }
 
-    fun cancelSchedule(c: Context, schedule: FingerprintSchedule) {
+    fun cancelSchedule(c: Context, schedule: FingerprintSchedule, preserveDeferred: Boolean = false) {
         val manager = c.getSystemService(AlarmManager::class.java)
         for (n in 0 until schedule.appointmentCount) {
             val base = schedule.start.plusDays(n.toLong() * schedule.intervalDays).toEpochDay()
-            cancelOccurrence(c, manager, schedule, base)
+            cancelOccurrence(c, manager, schedule, base, preserveDeferred)
             // Pre-migration PendingIntents have no schedule identity. Clean them only when
             // there is exactly one legacy schedule, so they cannot cancel another schedule.
-            if (schedule.id == "legacy" && AlarmPrefs.schedules(c).singleOrNull()?.id == "legacy") {
+            if (!preserveDeferred && schedule.id == "legacy" && AlarmPrefs.schedules(c).singleOrNull()?.id == "legacy") {
                 cancelLegacyPending(c, manager, base)
             }
         }
+        if (preserveDeferred) return
         c.getSystemService(NotificationManager::class.java).apply {
             cancel(NOTIFICATION_ID_BASE + schedule.notificationId); cancel(NOTIFICATION_PRE_NOTICE_BASE + schedule.notificationId)
-            if (schedule.id == "legacy") { cancel(NOTIFICATION_ID); cancel(NOTIFICATION_PRE_NOTICE) }
+            if (schedule.id == "legacy" && AlarmPrefs.schedules(c).size == 1) { cancel(NOTIFICATION_ID); cancel(NOTIFICATION_PRE_NOTICE) }
         }
     }
 
     fun cancelAll(c: Context) { AlarmPrefs.schedules(c).forEach { cancelSchedule(c, it) } }
+
+    fun cancelCompleted(c: Context, schedule: FingerprintSchedule, baseDay: Long) {
+        cancelOccurrence(c, c.getSystemService(AlarmManager::class.java), schedule, baseDay)
+        c.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID_BASE + schedule.notificationId)
+    }
 
     private fun cancelLegacyPending(c: Context, manager: AlarmManager, baseDay: Long) {
         fun cancel(code: Int, action: String) {
@@ -148,7 +160,6 @@ object AlarmScheduler {
     }
 
     fun schedule(c: Context) {
-        cancelAll(c)
         AlarmPrefs.schedules(c).forEach { schedule(c, it.id) }
         AlarmPrefs.sp(c).edit().putLong("last_schedule_success_ms", System.currentTimeMillis()).apply()
         runCatching { AppointmentWidgetProvider.updateAll(c) }
@@ -166,7 +177,7 @@ object AlarmScheduler {
 
     fun schedule(c: Context, scheduleId: String) {
         val schedule = AlarmPrefs.schedule(c, scheduleId) ?: return
-        cancelSchedule(c, schedule)
+        cancelSchedule(c, schedule, preserveDeferred = true)
         scheduleAppointments(c, schedule)
     }
 
@@ -261,30 +272,32 @@ class AlarmReceiver : BroadcastReceiver() {
         val schedule = AlarmPrefs.schedule(context, scheduleId) ?: return
         val baseDay = intent.getLongExtra(EXTRA_BASE_DAY, LocalDate.now().toEpochDay())
         val windowDay = intent.getIntExtra(EXTRA_WINDOW, 1)
-        if (baseDay in schedule.completedEpochDays) return
-        if (intent.action == ACTION_PRE_NOTICE) {
+        val preNotice = intent.action == ACTION_PRE_NOTICE
+        if (!preNotice && intent.action != ACTION_FIRE) return
+        if (!AppointmentRules.canDeliver(schedule.start, schedule.intervalDays, schedule.appointmentCount, schedule.completedEpochDays, baseDay, LocalDate.now(), preNotice)) return
+        if (!preNotice && windowDay !in 1..3) return
+        if (preNotice && !AlarmPrefs.remindDayBefore(context)) return
+        if (intent.getBooleanExtra(EXTRA_REPEAT, false) && !AlarmPrefs.repeatOnFingerprintDay(context)) return
+        if (!intent.getBooleanExtra(EXTRA_SNOOZE, false) && windowDay == 2 && !AlarmPrefs.remindSecondDay(context)) return
+        if (preNotice) {
             ensureAlarmChannel(context)
             val lang = AlarmPrefs.language(context)
             val title = when (lang) { "tr" -> "Parmak izi randevusu yarın"; "en" -> "Fingerprint appointment tomorrow"; else -> "موعد البصمة غداً" }
             val body = when (lang) { "tr" -> "Yarın için hazırlanın"; "en" -> "Please prepare for tomorrow's appointment"; else -> "استعد لموعد البصمة القادم" }
             val open = PendingIntent.getActivity(context, 9111, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP).setData(Uri.parse("basmaalarm://pre-notice/${schedule.id}/$baseDay")), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-            val notification = NotificationCompat.Builder(context, CHANNEL_REMINDER).setSmallIcon(android.R.drawable.ic_lock_idle_alarm).setContentTitle("${schedule.name}: $title").setContentText(body).setContentIntent(open).setAutoCancel(true).setCategory(NotificationCompat.CATEGORY_REMINDER).setPriority(NotificationCompat.PRIORITY_DEFAULT).build()
+            val notification = NotificationCompat.Builder(context, CHANNEL_REMINDER).setSmallIcon(android.R.drawable.ic_lock_idle_alarm).setContentTitle("${schedule.name}: $title").setContentText(body).setContentIntent(open).setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setAutoCancel(true).setCategory(NotificationCompat.CATEGORY_REMINDER).setPriority(NotificationCompat.PRIORITY_DEFAULT).build()
             context.getSystemService(NotificationManager::class.java).notify(NOTIFICATION_PRE_NOTICE_BASE + schedule.notificationId, notification)
             return
         }
-        val svc = Intent(context, AlarmPlaybackService::class.java).setAction(AlarmPlaybackService.START).putExtra(EXTRA_SCHEDULE_ID, scheduleId).putExtra(EXTRA_BASE_DAY, baseDay).putExtra(EXTRA_WINDOW, windowDay)
-        if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(svc) else context.startService(svc)
-        if (windowDay == 1 && !intent.getBooleanExtra(EXTRA_SNOOZE, false)) AlarmScheduler.scheduleFingerprintRepeat(context, baseDay, scheduleId)
-        val open = Intent(context, RingingActivity::class.java).putExtra(EXTRA_SCHEDULE_ID, scheduleId).putExtra(EXTRA_BASE_DAY, baseDay).putExtra(EXTRA_WINDOW, windowDay).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            .setData(Uri.parse("basmaalarm://ring/$scheduleId/$baseDay/$windowDay"))
-        val full = PendingIntent.getActivity(context, 8000 + schedule.notificationId * 4 + windowDay, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         ensureAlarmChannel(context)
-        val channelId = alarmChannelId(context)
-        val notification = NotificationCompat.Builder(context, channelId).setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle(schedule.name).setContentText(alarmBody(context, windowDay))
-            .setCategory(NotificationCompat.CATEGORY_ALARM).setPriority(if (AlarmPrefs.highPriority(context)) NotificationCompat.PRIORITY_MAX else NotificationCompat.PRIORITY_DEFAULT)
-            .setOngoing(true).setAutoCancel(false).setFullScreenIntent(full, canRequestFullScreenIntent(context, channelId)).setContentIntent(full).build()
-        context.getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID_BASE + schedule.notificationId, notification)
+        val svc = Intent(context, AlarmPlaybackService::class.java).setAction(AlarmPlaybackService.START).putExtra(EXTRA_SCHEDULE_ID, scheduleId).putExtra(EXTRA_BASE_DAY, baseDay).putExtra(EXTRA_WINDOW, windowDay)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(svc) else context.startService(svc)
+        }.onFailure { error ->
+            Log.w("BasmaAlarm", "Foreground playback unavailable; using notification", error)
+            context.getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID_BASE + schedule.notificationId, buildNotification(context, baseDay, windowDay, scheduleId))
+        }
+        if (windowDay == 1) AlarmScheduler.scheduleFingerprintRepeat(context, baseDay, scheduleId)
     }
 }
 
@@ -346,6 +359,8 @@ class AlarmRestoreJobService : JobService() {
 }
 
 class AlarmPlaybackService : Service() {
+    private var activeScheduleId: String? = null
+    private var activeBase: Long? = null
     private var ringtone: Ringtone? = null
     private var playbackWakeLock: android.os.PowerManager.WakeLock? = null
     private var alarmOverlay: View? = null
@@ -354,13 +369,31 @@ class AlarmPlaybackService : Service() {
     private val autoStop = Runnable { stopPlayback() }
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val scheduleId = intent?.getStringExtra(EXTRA_SCHEDULE_ID) ?: AlarmPrefs.schedule(this)?.id ?: return START_NOT_STICKY
-        val schedule = AlarmPrefs.schedule(this, scheduleId) ?: return START_NOT_STICKY
-        val command = intent?.action
+        if (intent == null) { stopSelf(); return START_NOT_STICKY }
+        val scheduleId = intent.getStringExtra(EXTRA_SCHEDULE_ID) ?: run { stopSelf(); return START_NOT_STICKY }
+        val command = intent.action
+        val requestedBase = intent.getLongExtra(EXTRA_BASE_DAY, Long.MIN_VALUE)
+        val matches = activeScheduleId == scheduleId && (requestedBase == Long.MIN_VALUE || activeBase == requestedBase)
+        if (command == ACTION_DISMISS) {
+            if (matches || activeScheduleId == null) stopSelf()
+            return START_NOT_STICKY
+        }
+        if (command != START && !matches) {
+            if (activeScheduleId == null) stopSelf()
+            return START_NOT_STICKY
+        }
+        val schedule = AlarmPrefs.schedule(this, scheduleId) ?: run { stopSelf(); return START_NOT_STICKY }
         val base = intent?.getLongExtra(EXTRA_BASE_DAY, LocalDate.now().toEpochDay()) ?: LocalDate.now().toEpochDay()
         val day = intent?.getIntExtra(EXTRA_WINDOW, 1) ?: 1
-        if (command == ACTION_SCREEN_VISIBLE) { removeAlarmOverlay(); return START_STICKY }
-        if (command == ACTION_ACTIVITY_HIDDEN) { showAlarmOverlay(base, day, scheduleId); return START_STICKY }
+        if (command == ACTION_SCREEN_VISIBLE) { removeAlarmOverlay(); return START_NOT_STICKY }
+        if (command == ACTION_ACTIVITY_HIDDEN) { showAlarmOverlay(base, day, scheduleId); return START_NOT_STICKY }
+        if (command == ACTION_MUTE) { stopPlayback(); return START_NOT_STICKY }
+        if (command != START || !AppointmentRules.canDeliver(schedule.start, schedule.intervalDays, schedule.appointmentCount, schedule.completedEpochDays, base, LocalDate.now(), false)) { if (activeScheduleId == null) stopSelf(); return START_NOT_STICKY }
+        if (activeScheduleId != null && activeScheduleId != scheduleId) {
+            stopForeground(false)
+        }
+        activeScheduleId = scheduleId
+        activeBase = base
         ensureAlarmChannel(this)
         startForeground(NOTIFICATION_ID_BASE + schedule.notificationId, buildNotification(this, base, day, scheduleId))
         handler.removeCallbacks(autoStop)
@@ -383,7 +416,7 @@ class AlarmPlaybackService : Service() {
         val autoStopMinutes = AlarmPrefs.autoStopMinutes(this)
         if (command != ACTION_MUTE && autoStopMinutes > 0) handler.postDelayed(autoStop, autoStopMinutes * 60_000L)
         showAlarmOverlay(base, day, scheduleId)
-        return START_STICKY
+        return START_NOT_STICKY
     }
     private fun stopPlayback() {
         handler.removeCallbacks(autoStop)
@@ -405,7 +438,7 @@ class AlarmPlaybackService : Service() {
     }
     private fun showAlarmOverlay(base: Long, day: Int, scheduleId: String) {
         if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(this)) return
-        if (AlarmPrefs.sp(this).getBoolean("ring_activity_visible", false)) { removeAlarmOverlay(); return }
+        if (RingingActivity.visibleScheduleId == scheduleId && RingingActivity.visibleBaseDay == base) { removeAlarmOverlay(); return }
         runCatching {
             removeAlarmOverlay()
             val density = resources.displayMetrics.density
@@ -569,6 +602,7 @@ class AlarmPlaybackService : Service() {
     }
     companion object {
         const val START = "START_ALARM"
+        const val ACTION_DISMISS = "DISMISS_ALARM"
         const val ACTION_SCREEN_VISIBLE = "RINGING_SCREEN_VISIBLE"
         const val ACTION_ACTIVITY_HIDDEN = "RINGING_SCREEN_HIDDEN"
     }
@@ -580,18 +614,32 @@ class AlarmActionReceiver : BroadcastReceiver() {
         val schedule = AlarmPrefs.schedule(context, scheduleId) ?: return
         val base = intent.getLongExtra(EXTRA_BASE_DAY, LocalDate.now().toEpochDay())
         val day = intent.getIntExtra(EXTRA_WINDOW, 1)
+        if (intent.action !in setOf(ACTION_STOP, ACTION_SNOOZE, ACTION_DONE)) return
+        if (!AppointmentRules.canDeliver(schedule.start, schedule.intervalDays, schedule.appointmentCount, schedule.completedEpochDays, base, LocalDate.now(), false)) return
         if (intent.action == ACTION_STOP) {
             context.startService(Intent(context, AlarmPlaybackService::class.java).setAction(ACTION_MUTE).putExtra(EXTRA_SCHEDULE_ID, scheduleId).putExtra(EXTRA_BASE_DAY, base).putExtra(EXTRA_WINDOW, day))
-            context.getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID_BASE + schedule.notificationId, buildNotification(context, base, day, scheduleId))
             return
         }
         when (intent.action) {
             ACTION_SNOOZE -> AlarmScheduler.snooze(context, base, day, scheduleId)
-            ACTION_DONE -> { AlarmPrefs.markDone(context, base, "notification", scheduleId); AlarmScheduler.schedule(context) }
+            ACTION_DONE -> if (!AlarmPrefs.markDone(context, base, "notification", scheduleId)) {
+                android.widget.Toast.makeText(context, confirmationFailure(context), android.widget.Toast.LENGTH_LONG).show()
+                return
+            }
         }
-        context.stopService(Intent(context, AlarmPlaybackService::class.java))
+        dismissPlayback(context, scheduleId, base)
         context.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID_BASE + schedule.notificationId)
     }
+}
+
+internal fun confirmationFailure(c: Context): String = when (AlarmPrefs.language(c)) {
+    "tr" -> "Onay kaydedilemedi. Randevu tarihini kontrol edin ve tekrar deneyin."
+    "en" -> "Confirmation was not saved. Check the appointment date and try again."
+    else -> "لم يُحفظ تأكيد البصمة. تحقق من تاريخ الموعد وحاول مجدداً."
+}
+
+internal fun dismissPlayback(c: Context, scheduleId: String, baseDay: Long = Long.MIN_VALUE) {
+    runCatching { c.startService(Intent(c, AlarmPlaybackService::class.java).setAction(AlarmPlaybackService.ACTION_DISMISS).putExtra(EXTRA_SCHEDULE_ID, scheduleId).putExtra(EXTRA_BASE_DAY, baseDay)) }
 }
 
 fun alarmChannelId(c: Context) = if (AlarmPrefs.highPriority(c)) CHANNEL_ALARM_HIGH else CHANNEL_ALARM_NORMAL
@@ -606,8 +654,8 @@ private fun canRequestFullScreenIntent(c: Context, channelId: String): Boolean {
 fun ensureAlarmChannel(c: Context) {
     if (Build.VERSION.SDK_INT >= 26) {
         val nm = c.getSystemService(NotificationManager::class.java)
-        if (nm.getNotificationChannel(CHANNEL_ALARM_HIGH) == null) nm.createNotificationChannel(NotificationChannel(CHANNEL_ALARM_HIGH, if (AlarmPrefs.language(c) == "ar") "تنبيهات البصمة ذات الأولوية القصوى" else "High priority fingerprint alarms", NotificationManager.IMPORTANCE_HIGH).apply { description = "Alarms and time-critical fingerprint reminders"; setSound(null, null); enableVibration(false); lockscreenVisibility = Notification.VISIBILITY_PUBLIC })
-        if (nm.getNotificationChannel(CHANNEL_ALARM_NORMAL) == null) nm.createNotificationChannel(NotificationChannel(CHANNEL_ALARM_NORMAL, if (AlarmPrefs.language(c) == "ar") "تنبيهات مواعيد البصمة" else "Fingerprint appointment reminders", NotificationManager.IMPORTANCE_DEFAULT).apply { description = "Fingerprint appointment alarms"; setSound(null, null); enableVibration(false); lockscreenVisibility = Notification.VISIBILITY_PUBLIC })
+        if (nm.getNotificationChannel(CHANNEL_ALARM_HIGH) == null) nm.createNotificationChannel(NotificationChannel(CHANNEL_ALARM_HIGH, if (AlarmPrefs.language(c) == "ar") "تنبيهات البصمة ذات الأولوية القصوى" else "High priority fingerprint alarms", NotificationManager.IMPORTANCE_HIGH).apply { description = "Alarms and time-critical fingerprint reminders"; setSound(null, null); enableVibration(false); lockscreenVisibility = Notification.VISIBILITY_PRIVATE })
+        if (nm.getNotificationChannel(CHANNEL_ALARM_NORMAL) == null) nm.createNotificationChannel(NotificationChannel(CHANNEL_ALARM_NORMAL, if (AlarmPrefs.language(c) == "ar") "تنبيهات مواعيد البصمة" else "Fingerprint appointment reminders", NotificationManager.IMPORTANCE_DEFAULT).apply { description = "Fingerprint appointment alarms"; setSound(null, null); enableVibration(false); lockscreenVisibility = Notification.VISIBILITY_PRIVATE })
         if (nm.getNotificationChannel(CHANNEL_REMINDER) == null) nm.createNotificationChannel(NotificationChannel(CHANNEL_REMINDER, if (AlarmPrefs.language(c) == "ar") "تذكير قبل موعد البصمة" else "Appointment advance reminder", NotificationManager.IMPORTANCE_DEFAULT).apply { description = "Reminder notification before the appointment" })
     }
 }
@@ -630,7 +678,7 @@ fun buildNotification(c: Context, base: Long, day: Int, scheduleId: String? = nu
     return NotificationCompat.Builder(c, channelId).setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
         .setContentTitle(alarmTitle(c)).setContentText("${schedule.name}: ${alarmBody(c, day)}")
         .setCategory(NotificationCompat.CATEGORY_ALARM).setPriority(if (AlarmPrefs.highPriority(c)) NotificationCompat.PRIORITY_MAX else NotificationCompat.PRIORITY_DEFAULT)
-        .setOngoing(true).setFullScreenIntent(full, canRequestFullScreenIntent(c, channelId)).setContentIntent(full)
+        .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setOngoing(true).setFullScreenIntent(full, canRequestFullScreenIntent(c, channelId)).setContentIntent(full)
         .addAction(action(done, ACTION_DONE, 8200 + day)).addAction(action(snooze, ACTION_SNOOZE, 8300 + day)).addAction(action(stop, ACTION_STOP, 8400 + day)).build()
 }
 const val CHANNEL_ALARM = "basma_alarm_channel"
@@ -638,6 +686,6 @@ const val CHANNEL_ALARM_HIGH = "basma_alarm_channel_high"
 const val CHANNEL_ALARM_NORMAL = "basma_alarm_channel_normal"
 const val CHANNEL_REMINDER = "basma_reminder_channel"
 const val NOTIFICATION_ID_BASE = 6210
-const val NOTIFICATION_PRE_NOTICE_BASE = 6211
+const val NOTIFICATION_PRE_NOTICE_BASE = 1_000_000
 const val NOTIFICATION_ID = NOTIFICATION_ID_BASE + 1
-const val NOTIFICATION_PRE_NOTICE = NOTIFICATION_PRE_NOTICE_BASE + 1
+const val NOTIFICATION_PRE_NOTICE = 6212 // legacy single-schedule ID

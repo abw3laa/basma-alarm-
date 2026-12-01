@@ -44,12 +44,18 @@ class RingingActivity : ComponentActivity() {
     private var scheduleId: String = "legacy"
     private var baseDay: Long = LocalDate.now().toEpochDay()
     private var windowDay: Int = 1
+    companion object {
+        internal var visibleScheduleId: String? = null
+        internal var visibleBaseDay: Long? = null
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         scheduleId = intent.getStringExtra(EXTRA_SCHEDULE_ID) ?: AlarmPrefs.schedule(this)?.id ?: "legacy"
         baseDay = intent.getLongExtra(EXTRA_BASE_DAY, baseDay)
         windowDay = intent.getIntExtra(EXTRA_WINDOW, 1).coerceIn(1, 3)
+        val schedule = AlarmPrefs.schedule(this, scheduleId)
+        if (schedule == null || !AppointmentRules.canDeliver(schedule.start, schedule.intervalDays, schedule.appointmentCount, schedule.completedEpochDays, baseDay, LocalDate.now(), false)) { finish(); return }
         if (Build.VERSION.SDK_INT >= 27) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
@@ -74,12 +80,14 @@ class RingingActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        AlarmPrefs.sp(this).edit().putBoolean("ring_activity_visible", true).apply()
+        if (isFinishing) return
+        visibleScheduleId = scheduleId
+        visibleBaseDay = baseDay
         runCatching { startService(Intent(this, AlarmPlaybackService::class.java).setAction(AlarmPlaybackService.ACTION_SCREEN_VISIBLE).putExtra(EXTRA_SCHEDULE_ID, scheduleId).putExtra(EXTRA_BASE_DAY, baseDay).putExtra(EXTRA_WINDOW, windowDay)) }
     }
 
     override fun onPause() {
-        AlarmPrefs.sp(this).edit().putBoolean("ring_activity_visible", false).apply()
+        if (visibleScheduleId == scheduleId && visibleBaseDay == baseDay) { visibleScheduleId = null; visibleBaseDay = null }
         if (!isFinishing) runCatching {
             startService(Intent(this, AlarmPlaybackService::class.java)
                 .setAction(AlarmPlaybackService.ACTION_ACTIVITY_HIDDEN)
@@ -100,10 +108,13 @@ class RingingActivity : ComponentActivity() {
             return
         }
         when (action) {
-            ACTION_DONE -> { AlarmPrefs.markDone(this, baseDay, "ringing_screen", scheduleId); AlarmScheduler.schedule(this) }
+            ACTION_DONE -> if (!AlarmPrefs.markDone(this, baseDay, "ringing_screen", scheduleId)) {
+                android.widget.Toast.makeText(this, confirmationFailure(this), android.widget.Toast.LENGTH_LONG).show()
+                return
+            }
             ACTION_SNOOZE -> AlarmScheduler.snooze(this, baseDay, windowDay, scheduleId)
         }
-        stopService(Intent(this, AlarmPlaybackService::class.java))
+        dismissPlayback(this, scheduleId, baseDay)
         getSystemService(android.app.NotificationManager::class.java).cancel((AlarmPrefs.schedule(this, scheduleId)?.notificationId ?: 1) + NOTIFICATION_ID_BASE)
         finish()
     }

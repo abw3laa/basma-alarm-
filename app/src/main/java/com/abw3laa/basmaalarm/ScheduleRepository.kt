@@ -28,6 +28,7 @@ object ScheduleRepository {
 
     private fun prefs(c: Context) = c.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
+    @Synchronized
     fun all(c: Context): List<FingerprintSchedule> {
         val prefs = prefs(c)
         if (!prefs.contains(KEY_SCHEDULES)) {
@@ -62,6 +63,7 @@ object ScheduleRepository {
         return schedules.firstOrNull { it.id == id } ?: schedules.firstOrNull()
     }
 
+    @Synchronized
     fun setActive(c: Context, id: String) {
         if (all(c).any { it.id == id }) {
             prefs(c).edit().putString(KEY_ACTIVE, id).apply()
@@ -69,6 +71,7 @@ object ScheduleRepository {
         }
     }
 
+    @Synchronized
     fun create(c: Context, name: String, start: LocalDate = LocalDate.now(), intervalDays: Int = 28, count: Int = 14, hour: Int = AlarmPrefs.defaultHour(c), minute: Int = AlarmPrefs.defaultMinute(c)): FingerprintSchedule {
         val nextId = prefs(c).getInt("next_schedule_notification_id", 2).coerceAtLeast(2)
         prefs(c).edit().putInt("next_schedule_notification_id", nextId + 1).apply()
@@ -78,6 +81,7 @@ object ScheduleRepository {
         return schedule
     }
 
+    @Synchronized
     fun save(c: Context, schedule: FingerprintSchedule) {
         val schedules = allWithoutMigration(c).toMutableList()
         val index = schedules.indexOfFirst { it.id == schedule.id }
@@ -86,6 +90,7 @@ object ScheduleRepository {
         runCatching { AppointmentWidgetProvider.updateAll(c) }
     }
 
+    @Synchronized
     fun delete(c: Context, id: String) {
         val remaining = all(c).filterNot { it.id == id }
         persist(c, remaining)
@@ -94,6 +99,7 @@ object ScheduleRepository {
         runCatching { AppointmentWidgetProvider.updateAll(c) }
     }
 
+    @Synchronized
     fun markCompleted(c: Context, scheduleId: String, baseEpochDay: Long, method: String, note: String = ""): Boolean {
         val schedule = get(c, scheduleId) ?: return false
         val isScheduledDate = (0 until schedule.appointmentCount).any { index ->
@@ -131,6 +137,7 @@ object ScheduleRepository {
         }.sortedByDescending { it.confirmedAtEpochMillis }
     }.getOrDefault(emptyList())
 
+    @Synchronized
     fun updateEventNote(c: Context, scheduleId: String, appointmentEpochDay: Long, note: String): Boolean {
         val prefs = prefs(c)
         val array = runCatching { JSONArray(prefs.getString(KEY_EVENTS, "[]")) }.getOrNull() ?: return false

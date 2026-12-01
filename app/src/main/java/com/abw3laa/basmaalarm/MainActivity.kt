@@ -20,6 +20,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.graphics.Brush
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -80,10 +83,10 @@ import java.net.URL
 import org.json.JSONObject
 import kotlin.concurrent.thread
 
-private val Navy = Color(0xFF0F2537)
-private val Teal = Color(0xFF006A61)
-private val Mint = Color(0xFFE0F7F3)
-private val Canvas = Color(0xFFF7F9FB)
+private val Navy = Color(0xFF102B35)
+private val Teal = Color(0xFF08796C)
+private val Mint = Color(0xFFDDF5EC)
+private val Canvas = Color(0xFFF3F6F8)
 private val Danger = Color(0xFFBA1A1A)
 
 class MainActivity : ComponentActivity() {
@@ -107,7 +110,7 @@ class MainActivity : ComponentActivity() {
             "light" -> false
             else -> (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
         }
-        val startupBarColor = if (startupDark) android.graphics.Color.rgb(17, 27, 36) else android.graphics.Color.rgb(247, 249, 251)
+        val startupBarColor = if (startupDark) android.graphics.Color.rgb(16, 28, 38) else android.graphics.Color.rgb(243, 246, 248)
         window.statusBarColor = startupBarColor
         window.navigationBarColor = startupBarColor
         if (Build.VERSION.SDK_INT >= 23) window.decorView.systemUiVisibility = if (startupDark) 0 else android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
@@ -121,9 +124,10 @@ class MainActivity : ComponentActivity() {
 
     private fun checkForUpdate() {
         UpdateManager.check(this) { info ->
-            if (info == null || isFinishing) return@check
+            if (info == null || isFinishing || isDestroyed) return@check
             pendingUpdate = info
             UpdateManager.ensureDownloaded(this, info) { file, state ->
+                if (isFinishing || isDestroyed) return@ensureDownloaded
                 if (file != null) pendingApk = file
                 if (state == "retry_scheduled") scheduleUpdateRetry(info)
                 if (state == "download_start_failed" || state == "mediafire_link_not_found" || state == "mediafire_timeout" || state == "invalid_package" || state == "invalid_manifest") {
@@ -224,6 +228,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun installOrRequestPermission(file: File) {
+        if (isFinishing || isDestroyed) return
         if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
             pendingApk = file
             startActivityForResult(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")), 731)
@@ -252,21 +257,22 @@ class MainActivity : ComponentActivity() {
     var page by remember { mutableStateOf(if (AlarmPrefs.sp(context).getBoolean("intro_shown", false)) initialPage else "welcome") }
     var refresh by remember { mutableIntStateOf(0) }
     val dark = when (theme) { "dark" -> true; "light" -> false; else -> androidx.compose.foundation.isSystemInDarkTheme() }
-    val bg = if (dark) Color(0xFF111B24) else Canvas
-    val surface = if (dark) Color(0xFF1B2934) else Color.White
+    val bg = if (dark) Color(0xFF101C26) else Canvas
+    val surface = if (dark) Color(0xFF1C2C38) else Color.White
     val ink = if (dark) Color(0xFFE8EDF1) else Color(0xFF191C1E)
     val muted = if (dark) Color(0xFFB7C3CC) else Color(0xFF626B70)
+    BackHandler(enabled = page !in setOf("home", "welcome")) { page = "home" }
     val direction = if (lang == "ar") LayoutDirection.Rtl else LayoutDirection.Ltr
     CompositionLocalProvider(LocalLayoutDirection provides direction) {
         MaterialTheme(colorScheme = if (dark) darkColorScheme(primary = Color(0xFF78D9CD), onPrimary = Navy, secondary = Color(0xFF78D9CD), background = bg, surface = surface, onSurface = ink, onBackground = ink, error = Color(0xFFFFB4AB)) else lightColorScheme(primary = Teal, onPrimary = Color.White, secondary = Teal, background = bg, surface = surface, onSurface = ink, onBackground = ink, error = Danger)) {
             SideEffect {
                 val window = (context as? ComponentActivity)?.window
-                window?.statusBarColor = if (dark) android.graphics.Color.rgb(17, 27, 36) else android.graphics.Color.rgb(247, 249, 251)
-                window?.navigationBarColor = if (dark) android.graphics.Color.rgb(17, 27, 36) else android.graphics.Color.rgb(247, 249, 251)
+                window?.statusBarColor = if (dark) android.graphics.Color.rgb(16, 28, 38) else android.graphics.Color.rgb(243, 246, 248)
+                window?.navigationBarColor = if (dark) android.graphics.Color.rgb(16, 28, 38) else android.graphics.Color.rgb(243, 246, 248)
                 window?.decorView?.systemUiVisibility = if (dark) 0 else android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
             }
             Scaffold(containerColor = bg, bottomBar = {
-                if (page != "new" && page != "welcome" && page != "setup") Row(Modifier.fillMaxWidth().background(surface).navigationBarsPadding().padding(vertical = 6.dp), horizontalArrangement = Arrangement.SpaceAround, verticalAlignment = Alignment.CenterVertically) {
+                if (page !in setOf("new", "new-create", "welcome", "setup")) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).background(surface, RoundedCornerShape(24.dp)).border(1.dp, ink.copy(alpha = .08f), RoundedCornerShape(24.dp)).navigationBarsPadding().padding(horizontal = 6.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceAround, verticalAlignment = Alignment.CenterVertically) {
                     NavItem("home", "home", Icons.Filled.Home, page, { page = it }, ink, muted)
                     NavItem("appointments", "appointments", Icons.Filled.CalendarMonth, page, { page = it }, ink, muted)
                     NavItem("history", "history", Icons.Filled.History, page, { page = it }, ink, muted)
@@ -277,7 +283,7 @@ class MainActivity : ComponentActivity() {
                     when (page) {
                         "welcome" -> WelcomeScreen(lang, surface, ink, muted, bg, beginSetup = { page = "setup" }, skip = { AlarmPrefs.sp(context).edit().putBoolean("intro_shown", true).apply(); page = "home" })
                         "setup" -> SetupAssistantScreen(lang, surface, ink, muted, permissionRefresh = permissionRefresh, done = { AlarmPrefs.sp(context).edit().putBoolean("intro_shown", true).apply(); page = "home" })
-                        "new" -> NewAppointment(lang, surface, ink, muted, bg, onCancel = {
+                        "new", "new-create" -> NewAppointment(lang, surface, ink, muted, bg, createNew = page == "new-create", onCancel = {
                             val draft = AlarmPrefs.sp(context).getString("draft_schedule_id", null)
                             if (draft != null) { ScheduleRepository.delete(context, draft); AlarmPrefs.sp(context).edit().remove("draft_schedule_id").apply(); AlarmScheduler.schedule(context) }
                             page = if (AlarmPrefs.hasSchedule(context)) "appointments" else "home"
@@ -298,10 +304,12 @@ class MainActivity : ComponentActivity() {
 
 @Composable private fun androidx.compose.foundation.layout.RowScope.NavItem(pageKey: String, labelKey: String, icon: androidx.compose.ui.graphics.vector.ImageVector, selected: String, onSelect: (String) -> Unit, ink: Color, muted: Color) {
     val dark = MaterialTheme.colorScheme.background.luminance() < .45f
-    val color = if (selected == pageKey) (if (dark) Color(0xFF86F2E4) else Teal) else muted
+    val color = if (selected == pageKey) MaterialTheme.colorScheme.primary else muted
     Column(Modifier.weight(1f).clickable { onSelect(pageKey) }.padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Icon(icon, null, tint = color, modifier = Modifier.size(24.dp))
-        Text(tr(labelKey), color = color, fontSize = 12.sp, textAlign = TextAlign.Center)
+        Box(Modifier.width(54.dp).height(34.dp).background(if (selected == pageKey) color.copy(alpha = .15f) else Color.Transparent, RoundedCornerShape(18.dp)), contentAlignment = Alignment.Center) {
+            Icon(icon, null, tint = color, modifier = Modifier.size(23.dp))
+        }
+        Text(tr(labelKey), color = color, fontSize = 11.sp, fontWeight = if (selected == pageKey) FontWeight.Bold else FontWeight.Medium, textAlign = TextAlign.Center)
     }
 }
 
@@ -315,7 +323,7 @@ class MainActivity : ComponentActivity() {
         val features = if (lang == "ar") listOf("تنبيهات فعلية لمواعيد البصمة" to "صوت واهتزاز مع تذكيرات مستمرة", "تكرار ذكي كل 28 يوماً أو أسبوعياً" to "اختر دورة المواعيد المناسبة", "نافذة متابعة لثلاثة أيام" to "تذكير بالموعد الأساسي والمهلة", "تذكير تلقائي بعد ساعة" to "أجّل التنبيه دون نسيان الموعد", "استعادة التنبيهات بعد إعادة التشغيل" to "إعادة جدولة المواعيد المحفوظة", "يعمل دون اتصال" to "مواعيدك محفوظة على الجهاز") else if (lang == "tr") listOf("Gerçek randevu alarmları" to "Sesli ve titreşimli hatırlatma", "28 günlük veya haftalık tekrar" to "Uygun randevu döngüsünü seçin", "Üç günlük takip aralığı" to "Ana tarih ve ek hatırlatmalar", "Bir saat sonra tekrar hatırlat" to "Alarmı ertele", "Yeniden başlatmada alarmları geri yükle" to "Kayıtlı randevular yeniden kurulur", "Çevrimdışı çalışır" to "Randevularınız cihazda saklanır") else listOf("Real appointment alarms" to "Sound and vibration reminders", "Repeat every 28 days or weekly" to "Choose the schedule that suits you", "Three-day follow-up window" to "Reminders for the appointment period", "Snooze for one hour" to "Delay without forgetting the date", "Restore alarms after reboot" to "Saved reminders are rescheduled", "Works offline" to "Your schedule stays on your device")
         features.forEachIndexed { index, pair -> Card(Modifier.fillMaxWidth().padding(bottom = 8.dp), colors = CardDefaults.cardColors(containerColor = surface), shape = RoundedCornerShape(16.dp), elevation = CardDefaults.cardElevation(1.dp)) { Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) { BadgeText("${index + 1}", if (index == 0) Color(0xFFFFE8E7) else Mint, if (index == 0) Danger else Teal); Column(Modifier.padding(horizontal = 12.dp)) { Text(pair.first, color = ink, fontWeight = FontWeight.SemiBold); Text(pair.second, color = muted, fontSize = 12.sp) } } } }
         val dark = MaterialTheme.colorScheme.background.luminance() < .45f
-        Button(onClick = beginSetup, Modifier.fillMaxWidth().padding(top = 14.dp).height(54.dp), colors = ButtonDefaults.buttonColors(containerColor = if (dark) Color(0xFF78D9CD) else Navy, contentColor = if (dark) Navy else Color.White), shape = RoundedCornerShape(14.dp)) { Text(if (lang == "ar") "إعداد التنبيهات" else if (lang == "tr") "Alarm kurulumunu yap" else "Set up reminders", fontWeight = FontWeight.Bold) }
+        Button(onClick = beginSetup, Modifier.fillMaxWidth().padding(top = 14.dp).height(54.dp), colors = ButtonDefaults.buttonColors(containerColor = if (dark) Color(0xFF78D9CD) else Navy, contentColor = if (dark) Navy else Color.White), shape = RoundedCornerShape(18.dp)) { Text(if (lang == "ar") "إعداد التنبيهات" else if (lang == "tr") "Alarm kurulumunu yap" else "Set up reminders", fontWeight = FontWeight.Bold) }
         TextButton(onClick = skip, Modifier.fillMaxWidth().padding(bottom = 18.dp)) { Text(if (lang == "ar") "المتابعة دون إعداد الآن" else if (lang == "tr") "Şimdilik geç" else "Continue without setup", color = muted) }
     }
 }
@@ -383,7 +391,7 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(context)) add(when (lang) { "tr" -> "Üstte gösterim kapalı (isteğe bağlı)"; "en" -> "Overlay is off (optional)"; else -> "الظهور فوق التطبيقات غير مفعّل (اختياري)" })
         if (Build.VERSION.SDK_INT >= 23 && !context.getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)) add(when (lang) { "tr" -> "Pil optimizasyonu hâlâ etkin olabilir"; "en" -> "Battery optimization may restrict delivery"; else -> "قد يقيّد تحسين البطارية وصول التنبيه" })
     }
-    Card(Modifier.fillMaxWidth().padding(top = 6.dp), colors = CardDefaults.cardColors(containerColor = surface), shape = RoundedCornerShape(14.dp), border = androidx.compose.foundation.BorderStroke(1.dp, if (required.isEmpty()) Teal.copy(alpha = .4f) else MaterialTheme.colorScheme.error.copy(alpha = .45f))) {
+    Card(Modifier.fillMaxWidth().padding(top = 6.dp), colors = CardDefaults.cardColors(containerColor = surface), shape = RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, if (required.isEmpty()) Teal.copy(alpha = .4f) else MaterialTheme.colorScheme.error.copy(alpha = .45f))) {
         Column(Modifier.fillMaxWidth().padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Filled.NotificationsActive, null, tint = if (required.isEmpty()) Teal else MaterialTheme.colorScheme.error); Text(tr("reliability_title"), Modifier.weight(1f).padding(horizontal = 8.dp), color = ink, fontWeight = FontWeight.Bold) }
             Text(status, color = if (required.isEmpty()) muted else MaterialTheme.colorScheme.error, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp))
@@ -426,7 +434,7 @@ private fun homeAlarmStatus(context: Context, refresh: Int): String {
                     Icon(Icons.Filled.Shield, null, tint = if (MaterialTheme.colorScheme.background.luminance() < .45f) Color(0xFF86F2E4) else Teal, modifier = Modifier.size(44.dp))
                     Text(tr("no_schedule_title"), color = ink, fontWeight = FontWeight.Bold, fontSize = 19.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 12.dp))
                     Text(tr("no_schedule_sub"), color = muted, fontSize = 13.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp))
-                    Button(onClick = goNew, Modifier.fillMaxWidth().padding(top = 18.dp).height(52.dp), shape = RoundedCornerShape(14.dp)) { Icon(Icons.Filled.Add, null); Spacer(Modifier.width(8.dp)); Text(tr("new_fingerprint"), fontWeight = FontWeight.Bold) }
+                    Button(onClick = goNew, Modifier.fillMaxWidth().padding(top = 18.dp).height(52.dp), shape = RoundedCornerShape(18.dp)) { Icon(Icons.Filled.Add, null); Spacer(Modifier.width(8.dp)); Text(tr("new_fingerprint"), fontWeight = FontWeight.Bold) }
                 }
             }
         } else {
@@ -460,13 +468,13 @@ private fun homeAlarmStatus(context: Context, refresh: Int): String {
                         }
                     }
                 }
-                Card(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 20.dp), colors = CardDefaults.cardColors(containerColor = surface), shape = RoundedCornerShape(20.dp), elevation = CardDefaults.cardElevation(2.dp)) {
-                    Column(Modifier.padding(18.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { BadgeText(tr("soon"), Mint, Teal); BadgeText(time.format(DateTimeFormatter.ofPattern("h:mm a", Locale.forLanguageTag(lang))), Color(0xFFF1F2F3), ink) }
+                Card(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 20.dp).border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = .22f), RoundedCornerShape(26.dp)), colors = CardDefaults.cardColors(containerColor = surface), shape = RoundedCornerShape(26.dp), elevation = CardDefaults.cardElevation(1.dp)) {
+                    Column(Modifier.background(Brush.verticalGradient(listOf(MaterialTheme.colorScheme.primary.copy(alpha = .09f), surface))).padding(20.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { BadgeText(tr(if (AppointmentRules.canConfirm(AppointmentOccurrence(active.id, active.name, next, 0), LocalDate.now())) "available_now" else "soon"), Mint, Teal); BadgeText(time.format(DateTimeFormatter.ofPattern("h:mm a", Locale.forLanguageTag(lang))), Color(0xFFF1F2F3), ink) }
                         Spacer(Modifier.height(16.dp))
                         Text(tr("next_appointment"), color = muted, fontSize = 13.sp)
                         Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(next.format(DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.US)), color = ink, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                            Text(next.format(DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.US)), color = ink, fontSize = 30.sp, fontWeight = FontWeight.Bold)
                             BadgeText(tr("days_left", days), Mint, Teal)
                         }
                         Spacer(Modifier.height(18.dp))
@@ -477,7 +485,7 @@ private fun homeAlarmStatus(context: Context, refresh: Int): String {
                             }
                         }
                         val canConfirm = AppointmentRules.canConfirm(AppointmentOccurrence(active.id, active.name, next, 0), LocalDate.now())
-                        Button(onClick = { if (AlarmPrefs.markDone(context, next.toEpochDay(), "home", active.id)) { AlarmScheduler.schedule(context); onRefresh() } }, enabled = canConfirm, modifier = Modifier.fillMaxWidth().padding(top = 18.dp).height(52.dp), colors = ButtonDefaults.buttonColors(containerColor = if (MaterialTheme.colorScheme.background.luminance() < .45f) Color(0xFF78D9CD) else Teal, contentColor = if (MaterialTheme.colorScheme.background.luminance() < .45f) Navy else Color.White, disabledContainerColor = bg, disabledContentColor = muted), shape = RoundedCornerShape(14.dp)) {
+                        Button(onClick = { if (AlarmPrefs.markDone(context, next.toEpochDay(), "home", active.id)) { onRefresh() } else Toast.makeText(context, confirmationFailure(context), Toast.LENGTH_LONG).show() }, enabled = canConfirm, modifier = Modifier.fillMaxWidth().padding(top = 18.dp).height(52.dp), colors = ButtonDefaults.buttonColors(containerColor = if (MaterialTheme.colorScheme.background.luminance() < .45f) Color(0xFF78D9CD) else Teal, contentColor = if (MaterialTheme.colorScheme.background.luminance() < .45f) Navy else Color.White, disabledContainerColor = bg, disabledContentColor = muted), shape = RoundedCornerShape(18.dp)) {
                             Icon(Icons.Filled.Fingerprint, null); Spacer(Modifier.width(8.dp)); Text(tr(if (canConfirm) "confirm_fingerprint" else "not_yet"), fontWeight = FontWeight.Bold)
                         }
                         Text(tr("cycle_every", interval), color = muted, fontSize = 12.sp, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 10.dp))
@@ -491,14 +499,14 @@ private fun homeAlarmStatus(context: Context, refresh: Int): String {
 
 @Composable private fun DeleteScheduleDialog(context: Context, visible: Boolean, dismiss: () -> Unit, activeScheduleId: String? = null, deleted: () -> Unit) {
     if (visible) androidx.compose.material3.AlertDialog(onDismissRequest = dismiss, title = { Text(tr("delete_schedule")) }, text = { Text(tr("delete_schedule_confirm")) },
-        confirmButton = { TextButton(onClick = { AlarmScheduler.cancelAll(context); activeScheduleId?.let { AlarmPrefs.clearSchedule(context, it) }; AlarmScheduler.schedule(context); deleted() }) { Text(tr("delete"), color = MaterialTheme.colorScheme.error) } },
+        confirmButton = { TextButton(onClick = { activeScheduleId?.let { AlarmPrefs.clearSchedule(context, it) }; deleted() }) { Text(tr("delete"), color = MaterialTheme.colorScheme.error) } },
         dismissButton = { TextButton(onClick = dismiss) { Text(tr("cancel")) } })
 }
 
-@Composable private fun NewAppointment(lang: String, surface: Color, ink: Color, muted: Color, bg: Color, onCancel: () -> Unit, onSaved: () -> Unit) {
+@Composable private fun NewAppointment(lang: String, surface: Color, ink: Color, muted: Color, bg: Color, createNew: Boolean = false, onCancel: () -> Unit, onSaved: () -> Unit) {
     val context = LocalContext.current
     val dark = MaterialTheme.colorScheme.background.luminance() < .45f
-    val editingSchedule = remember { ScheduleRepository.active(context) }
+    val editingSchedule = remember(createNew) { if (createNew) null else ScheduleRepository.active(context) }
     val editing = editingSchedule != null
     val originalStart = editingSchedule?.start
     val originalInterval = editingSchedule?.intervalDays ?: 0
@@ -510,6 +518,7 @@ private fun homeAlarmStatus(context: Context, refresh: Int): String {
     var count by remember { mutableIntStateOf(editingSchedule?.appointmentCount ?: 14) }
     var vibrate by remember { mutableStateOf(AlarmPrefs.vibrate(context)) }
     var soundEnabled by remember { mutableStateOf(AlarmPrefs.sound(context)) }
+    var selectedToneUri by remember { mutableStateOf(AlarmPrefs.soundUri(context)) }
     val fallbackName = tr("schedule_name")
     var showHelp by remember { mutableStateOf(false) }
     val defaultSoundText = tr("default_sound")
@@ -522,7 +531,7 @@ private fun homeAlarmStatus(context: Context, refresh: Int): String {
     val ringtoneLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == android.app.Activity.RESULT_OK) {
             @Suppress("DEPRECATION") val uri = result.data?.getParcelableExtra<Uri>(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
-            AlarmPrefs.sp(context).edit().putString("sound_uri", uri?.toString()).putBoolean("sound", uri != null).apply()
+            selectedToneUri = uri?.toString()
             soundEnabled = uri != null
             toneLabel = if (uri == null) silentText else runCatching { RingtoneManager.getRingtone(context, uri)?.getTitle(context) }.getOrNull() ?: defaultSoundText
         }
@@ -551,7 +560,7 @@ private fun homeAlarmStatus(context: Context, refresh: Int): String {
             CycleCard(tr("weekly"), tr("every_week"), interval == 7, surface, ink, Modifier.weight(1f)) { interval = 7 }
         }
         Text(tr("cycles_count"), color = ink, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 18.dp, bottom = 8.dp))
-        Card(colors = CardDefaults.cardColors(containerColor = surface), shape = RoundedCornerShape(14.dp)) {
+        Card(colors = CardDefaults.cardColors(containerColor = surface), shape = RoundedCornerShape(18.dp)) {
             Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 OutlinedButton(onClick = { count = (count - 1).coerceAtLeast(1) }) { Text("−") }
                 Text("$count  ${tr("appointments_unit")}", color = ink, fontWeight = FontWeight.Bold)
@@ -559,7 +568,7 @@ private fun homeAlarmStatus(context: Context, refresh: Int): String {
             }
         }
         Text(tr("sound_settings"), color = ink, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 18.dp, bottom = 8.dp))
-        Card(colors = CardDefaults.cardColors(containerColor = surface), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+        Card(colors = CardDefaults.cardColors(containerColor = surface), shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
             Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Filled.MusicNote, null, tint = if (dark) Color(0xFF86F2E4) else Teal, modifier = Modifier.size(28.dp))
                 Column(Modifier.weight(1f).padding(horizontal = 10.dp)) { Text(tr("alarm_tone"), color = ink, fontWeight = FontWeight.SemiBold); Text(toneLabel, color = muted, fontSize = 12.sp, maxLines = 1) }
@@ -568,32 +577,32 @@ private fun homeAlarmStatus(context: Context, refresh: Int): String {
                         putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALARM)
                         putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, true); putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
                         putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, chooseToneText)
-                        putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, AlarmPrefs.soundUri(context)?.let { Uri.parse(it) } ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM))
+                        putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, if (soundEnabled) selectedToneUri?.let { Uri.parse(it) } ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM) else null)
                     }
                     ringtoneLauncher.launch(pick)
                 }, colors = ButtonDefaults.outlinedButtonColors(contentColor = if (dark) Color(0xFF86F2E4) else Teal)) { Text(tr("choose_tone")) }
             }
         }
-        Card(colors = CardDefaults.cardColors(containerColor = surface), shape = RoundedCornerShape(14.dp)) {
+        Card(colors = CardDefaults.cardColors(containerColor = surface), shape = RoundedCornerShape(18.dp)) {
             Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Filled.Vibration, null, tint = if (dark) Color(0xFF86F2E4) else Teal); Column(Modifier.weight(1f).padding(horizontal = 10.dp)) { Text(tr("vibration"), color = ink, fontWeight = FontWeight.SemiBold); Text(tr("vibration_sub"), color = muted, fontSize = 12.sp) }; Switch(vibrate, { vibrate = it })
             }
         }
         Button(onClick = {
-            AlarmScheduler.cancelAll(context)
             val previous = editingSchedule
+            previous?.let { AlarmScheduler.cancelSchedule(context, it) }
             val completed = if (previous != null && originalStart == date && originalInterval == interval) previous.completedEpochDays else emptySet()
             val updated = if (previous != null) previous.copy(name = scheduleName.ifBlank { fallbackName }, start = date, hour = hour, minute = minute, intervalDays = interval, appointmentCount = count, completedEpochDays = completed)
                 else ScheduleRepository.create(context, scheduleName.ifBlank { fallbackName }, date, interval, count, hour, minute)
             ScheduleRepository.save(context, updated)
             ScheduleRepository.setActive(context, updated.id)
-            AlarmPrefs.sp(context).edit().putBoolean("vibrate", vibrate).putBoolean("sound", soundEnabled).apply()
+            AlarmPrefs.sp(context).edit().putBoolean("vibrate", vibrate).putBoolean("sound", soundEnabled).putString("sound_uri", selectedToneUri).apply()
             if (!editing) AlarmPrefs.sp(context).edit().putInt("default_hour", hour).putInt("default_minute", minute).apply()
             AlarmScheduler.schedule(context)
             if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) notificationLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-            if (Build.VERSION.SDK_INT >= 31 && !context.getSystemService(android.app.AlarmManager::class.java).canScheduleExactAlarms()) context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}")))
+            if (Build.VERSION.SDK_INT >= 31 && !context.getSystemService(android.app.AlarmManager::class.java).canScheduleExactAlarms() && (Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED)) runCatching { context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}"))) }
             onSaved()
-        }, Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 8.dp).height(54.dp), colors = ButtonDefaults.buttonColors(containerColor = if (dark) Color(0xFF78D9CD) else Teal, contentColor = if (dark) Navy else Color.White), shape = RoundedCornerShape(14.dp)) { Text(tr("save"), fontWeight = FontWeight.Bold, fontSize = 16.sp) }
+        }, Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 8.dp).height(54.dp), colors = ButtonDefaults.buttonColors(containerColor = if (dark) Color(0xFF78D9CD) else Teal, contentColor = if (dark) Navy else Color.White), shape = RoundedCornerShape(18.dp)) { Text(tr("save"), fontWeight = FontWeight.Bold, fontSize = 16.sp) }
         TextButton(onClick = onCancel, Modifier.fillMaxWidth().padding(bottom = 22.dp)) { Text(tr("cancel"), color = muted) }
     }
     if (showHelp) androidx.compose.material3.AlertDialog(onDismissRequest = { showHelp = false }, icon = { Icon(Icons.Filled.HelpOutline, null, tint = Teal) }, title = { Text(tr("help_instructions_title"), color = ink) }, text = { Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -616,10 +625,7 @@ private fun homeAlarmStatus(context: Context, refresh: Int): String {
         Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) { Text(tr("upcoming_list"), color = ink, fontSize = 21.sp, fontWeight = FontWeight.Bold); Text(tr("appointments_sub"), color = muted, fontSize = 13.sp) }
             IconButton(onClick = {
-                val created = ScheduleRepository.create(context, when (lang) { "tr" -> "Yeni program"; "en" -> "New schedule"; else -> "جدول جديد" })
-                ScheduleRepository.setActive(context, created.id)
-                AlarmPrefs.sp(context).edit().putString("draft_schedule_id", created.id).apply()
-                navigate("new")
+                navigate("new-create")
             }) { Icon(Icons.Filled.Add, tr("new_schedule"), tint = Teal) }
         }
         if (schedules.size > 1) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -641,7 +647,7 @@ private fun homeAlarmStatus(context: Context, refresh: Int): String {
                 val date = occurrence.baseDate
                 val state = AppointmentRules.state(occurrence, today, false)
                 val isAvailable = state == AppointmentState.AVAILABLE
-                Card(Modifier.fillMaxWidth().padding(bottom = 10.dp), colors = CardDefaults.cardColors(containerColor = surface), shape = RoundedCornerShape(17.dp), elevation = CardDefaults.cardElevation(1.dp)) {
+                Card(Modifier.fillMaxWidth().padding(bottom = 10.dp), colors = CardDefaults.cardColors(containerColor = surface), shape = RoundedCornerShape(22.dp), elevation = CardDefaults.cardElevation(1.dp)) {
                     Column(Modifier.padding(14.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -711,7 +717,7 @@ private fun homeAlarmStatus(context: Context, refresh: Int): String {
             events.forEach { event ->
                 val date = runCatching { LocalDate.ofEpochDay(event.appointmentEpochDay) }.getOrNull() ?: return@forEach
                 val completedAt = java.time.Instant.ofEpochMilli(event.confirmedAtEpochMillis).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm", Locale.forLanguageTag(lang)))
-                Card(Modifier.fillMaxWidth().padding(bottom = 10.dp), colors = CardDefaults.cardColors(containerColor = surface), shape = RoundedCornerShape(17.dp), elevation = CardDefaults.cardElevation(1.dp)) {
+                Card(Modifier.fillMaxWidth().padding(bottom = 10.dp), colors = CardDefaults.cardColors(containerColor = surface), shape = RoundedCornerShape(22.dp), elevation = CardDefaults.cardElevation(1.dp)) {
                     Column(Modifier.padding(14.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) { Text(event.scheduleName, color = muted, fontSize = 12.sp); Text(date.format(DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.US)), color = ink, fontSize = 20.sp, fontWeight = FontWeight.Bold) }
@@ -730,7 +736,7 @@ private fun homeAlarmStatus(context: Context, refresh: Int): String {
             }
             if (missed.isNotEmpty()) Text(tr("not_confirmed_short"), color = ink, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp, bottom = 8.dp))
             missed.forEach { occurrence ->
-                Card(Modifier.fillMaxWidth().padding(bottom = 10.dp), colors = CardDefaults.cardColors(containerColor = surface), shape = RoundedCornerShape(17.dp)) {
+                Card(Modifier.fillMaxWidth().padding(bottom = 10.dp), colors = CardDefaults.cardColors(containerColor = surface), shape = RoundedCornerShape(22.dp)) {
                     Column(Modifier.padding(14.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Column { Text(occurrence.scheduleName, color = muted, fontSize = 12.sp); Text(occurrence.baseDate.format(DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.US)), color = ink, fontSize = 20.sp, fontWeight = FontWeight.Bold) }; BadgeText(tr("not_confirmed_short"), bg, muted) }
                         Text(tr("not_confirmed_label"), color = muted, fontSize = 12.sp, modifier = Modifier.padding(top = 7.dp))
@@ -823,7 +829,7 @@ private fun methodName(method: String, lang: String): String = when (method) {
                         Text(tr("auto_stop_after"), color = ink, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 9.dp, bottom = 4.dp))
                         ChoiceChips(listOf(0, 5, 10, 15, 30, 60), autoStop, { if (it == 0) tr("off") else "$it ${tr("minutes_short")}" }) { autoStop = it; AlarmPrefs.sp(context).edit().putInt("auto_stop_minutes", it).apply() }
                         Text(tr("snooze_duration"), color = ink, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 9.dp, bottom = 4.dp))
-                        ChoiceChips(listOf(5, 10, 15, 30, 60), snooze, { "$it ${tr("minutes_short")}" }) { snooze = it; AlarmPrefs.sp(context).edit().putInt("snooze_minutes", it).apply(); reschedule() }
+                        ChoiceChips(listOf(5, 10, 15, 30, 60), snooze, { "$it ${tr("minutes_short")}" }) { snooze = it; AlarmPrefs.sp(context).edit().putInt("snooze_minutes", it).apply() }
                         Column {
                             ToggleRow(surface, ink, Icons.Filled.NotificationsActive, tr("high_priority"), highPriority) { highPriority = it; putBool("high_priority", it); ensureAlarmChannel(context) }
                             Text(tr("high_priority_sub"), color = muted, fontSize = 11.sp, modifier = Modifier.padding(start = 12.dp, bottom = 8.dp))
@@ -893,9 +899,9 @@ private fun methodName(method: String, lang: String): String = when (method) {
 }
 
 @Composable private fun SettingsOption(surface: Color, ink: Color, muted: Color, icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, subtitle: String, value: String, click: () -> Unit) {
-    Card(Modifier.fillMaxWidth().padding(bottom = 10.dp).clickable(onClick = click), colors = CardDefaults.cardColors(containerColor = surface), shape = RoundedCornerShape(17.dp), elevation = CardDefaults.cardElevation(1.dp), border = androidx.compose.foundation.BorderStroke(1.dp, if (MaterialTheme.colorScheme.background.luminance() < .45f) Color(0xFF263845) else Color(0xFFE9ECEF))) {
+    Card(Modifier.fillMaxWidth().padding(bottom = 10.dp).clickable(onClick = click), colors = CardDefaults.cardColors(containerColor = surface), shape = RoundedCornerShape(22.dp), elevation = CardDefaults.cardElevation(1.dp), border = androidx.compose.foundation.BorderStroke(1.dp, if (MaterialTheme.colorScheme.background.luminance() < .45f) Color(0xFF263845) else Color(0xFFE9ECEF))) {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Surface(color = Teal.copy(alpha = if (MaterialTheme.colorScheme.background.luminance() < .45f) .22f else .12f), shape = RoundedCornerShape(14.dp), modifier = Modifier.size(44.dp)) { Box(contentAlignment = Alignment.Center) { Icon(icon, null, tint = if (MaterialTheme.colorScheme.background.luminance() < .45f) Color(0xFF86F2E4) else Teal, modifier = Modifier.size(24.dp)) } }
+            Surface(color = Teal.copy(alpha = if (MaterialTheme.colorScheme.background.luminance() < .45f) .22f else .12f), shape = RoundedCornerShape(18.dp), modifier = Modifier.size(44.dp)) { Box(contentAlignment = Alignment.Center) { Icon(icon, null, tint = if (MaterialTheme.colorScheme.background.luminance() < .45f) Color(0xFF86F2E4) else Teal, modifier = Modifier.size(24.dp)) } }
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) { Text(title, color = ink, fontWeight = FontWeight.Bold, fontSize = 15.sp); Text(subtitle, color = muted, fontSize = 12.sp, maxLines = 1) }
             if (value.isNotEmpty()) Text(value, color = if (MaterialTheme.colorScheme.background.luminance() < .45f) Color(0xFF86F2E4) else Teal, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(end = 6.dp))
             Text(if (LocalLayoutDirection.current == LayoutDirection.Rtl) "‹" else "›", color = muted, fontSize = 22.sp)
@@ -912,10 +918,17 @@ private fun methodName(method: String, lang: String): String = when (method) {
 }
 
 @Composable private fun Header(title: String, icon: androidx.compose.ui.graphics.vector.ImageVector, ink: Color, back: (() -> Unit)? = null) {
-    Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-        if (back != null) TextButton(onClick = back) { Text(if (LocalLayoutDirection.current == LayoutDirection.Rtl) "‹" else "›", fontSize = 24.sp, color = ink) } else Icon(Icons.Filled.Fingerprint, null, tint = if (MaterialTheme.colorScheme.background.luminance() < .45f) Color(0xFF86F2E4) else Teal, modifier = Modifier.size(30.dp))
-        Text(title, color = ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-        Icon(icon, null, tint = if (MaterialTheme.colorScheme.background.luminance() < .45f) Color(0xFF86F2E4) else Teal, modifier = Modifier.size(28.dp))
+    val accent = MaterialTheme.colorScheme.primary
+    Row(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (back != null) TextButton(onClick = back) { Text(if (LocalLayoutDirection.current == LayoutDirection.Rtl) "›" else "‹", fontSize = 24.sp, color = ink) }
+        else Box(Modifier.size(46.dp).background(accent.copy(alpha = .14f), RoundedCornerShape(16.dp)), contentAlignment = Alignment.Center) {
+            Icon(Icons.Filled.Fingerprint, null, tint = accent, modifier = Modifier.size(28.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(tr("app_name"), color = accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Text(title, color = ink, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+        }
+        Icon(icon, null, tint = accent, modifier = Modifier.size(25.dp))
     }
 }
 @Composable private fun BadgeText(text: String, color: Color, fg: Color) {
@@ -924,7 +937,7 @@ private fun methodName(method: String, lang: String): String = when (method) {
     val textColor = if (!dark) fg else when (fg) { Teal -> Color(0xFF86F2E4); Danger -> Color(0xFFFFA39B); Color.White -> Color.White; else -> MaterialTheme.colorScheme.onSurface }
     Surface(color = bg, shape = CircleShape) { Text(text, Modifier.padding(horizontal = 10.dp, vertical = 5.dp), color = textColor, fontSize = 11.sp, fontWeight = FontWeight.Medium) }
 }
-@Composable private fun SettingCard(surface: Color, ink: Color, muted: Color, icon: androidx.compose.ui.graphics.vector.ImageVector, value: String, click: () -> Unit) { Card(Modifier.fillMaxWidth().clickable(onClick = click), colors = CardDefaults.cardColors(containerColor = surface), shape = RoundedCornerShape(14.dp)) { Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Icon(icon, null, tint = Teal); Text(value, Modifier.weight(1f).padding(horizontal = 12.dp), color = ink); Text("›", color = muted, fontSize = 22.sp) } } }
+@Composable private fun SettingCard(surface: Color, ink: Color, muted: Color, icon: androidx.compose.ui.graphics.vector.ImageVector, value: String, click: () -> Unit) { Card(Modifier.fillMaxWidth().clickable(onClick = click), colors = CardDefaults.cardColors(containerColor = surface), shape = RoundedCornerShape(18.dp)) { Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Icon(icon, null, tint = Teal); Text(value, Modifier.weight(1f).padding(horizontal = 12.dp), color = ink); Text("›", color = muted, fontSize = 22.sp) } } }
 @Composable private fun InputSummaryCard(modifier: Modifier, surface: Color, ink: Color, muted: Color, title: String, icon: androidx.compose.ui.graphics.vector.ImageVector, value: String, click: () -> Unit) {
     Card(modifier.clickable(onClick = click), colors = CardDefaults.cardColors(containerColor = surface), shape = RoundedCornerShape(16.dp), elevation = CardDefaults.cardElevation(1.dp)) {
         Column(Modifier.fillMaxWidth().padding(12.dp)) {
@@ -940,12 +953,12 @@ private fun methodName(method: String, lang: String): String = when (method) {
     val dark = MaterialTheme.colorScheme.background.luminance() < .45f
     val selectedSurface = if (dark) Color(0xFF163F3A) else Mint
     val accent = if (dark) Color(0xFF86F2E4) else Teal
-    Card(modifier.clickable(onClick = click), colors = CardDefaults.cardColors(containerColor = if (selected) selectedSurface else surface), shape = RoundedCornerShape(14.dp), border = if (selected) androidx.compose.foundation.BorderStroke(1.dp, accent) else null) {
+    Card(modifier.clickable(onClick = click), colors = CardDefaults.cardColors(containerColor = if (selected) selectedSurface else surface), shape = RoundedCornerShape(18.dp), border = if (selected) androidx.compose.foundation.BorderStroke(1.dp, accent) else null) {
         Column(Modifier.padding(14.dp)) { Text(title, color = ink, fontWeight = FontWeight.Bold); Text(sub, color = ink.copy(alpha = .78f), fontSize = 12.sp); if (selected) Text("✓", color = accent) }
     }
 }
-@Composable private fun PermissionCard(surface: Color, ink: Color, muted: Color, title: String, sub: String, click: () -> Unit) { Card(Modifier.fillMaxWidth().padding(bottom = 8.dp).clickable(onClick = click), colors = CardDefaults.cardColors(containerColor = surface), shape = RoundedCornerShape(14.dp)) { Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Filled.Shield, null, tint = Teal); Column(Modifier.weight(1f).padding(horizontal = 10.dp)) { Text(title, color = ink, fontWeight = FontWeight.SemiBold); Text(sub, color = muted, fontSize = 12.sp) }; Text(tr("enable"), color = Teal, fontWeight = FontWeight.Bold) } } }
-@Composable private fun ToggleRow(surface: Color, ink: Color, icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, checked: Boolean, change: (Boolean) -> Unit) { val accent = if (MaterialTheme.colorScheme.background.luminance() < .45f) Color(0xFF86F2E4) else Teal; Card(Modifier.fillMaxWidth().padding(bottom = 8.dp), colors = CardDefaults.cardColors(containerColor = surface), shape = RoundedCornerShape(14.dp)) { Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) { Icon(icon, null, tint = accent, modifier = Modifier.size(24.dp)); Text(title, Modifier.weight(1f).padding(horizontal = 10.dp), color = ink); Switch(checked, change) } } }
+@Composable private fun PermissionCard(surface: Color, ink: Color, muted: Color, title: String, sub: String, click: () -> Unit) { Card(Modifier.fillMaxWidth().padding(bottom = 8.dp).clickable(onClick = click), colors = CardDefaults.cardColors(containerColor = surface), shape = RoundedCornerShape(18.dp)) { Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Filled.Shield, null, tint = Teal); Column(Modifier.weight(1f).padding(horizontal = 10.dp)) { Text(title, color = ink, fontWeight = FontWeight.SemiBold); Text(sub, color = muted, fontSize = 12.sp) }; Text(tr("enable"), color = Teal, fontWeight = FontWeight.Bold) } } }
+@Composable private fun ToggleRow(surface: Color, ink: Color, icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, checked: Boolean, change: (Boolean) -> Unit) { val accent = if (MaterialTheme.colorScheme.background.luminance() < .45f) Color(0xFF86F2E4) else Teal; Card(Modifier.fillMaxWidth().padding(bottom = 8.dp), colors = CardDefaults.cardColors(containerColor = surface), shape = RoundedCornerShape(18.dp)) { Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) { Icon(icon, null, tint = accent, modifier = Modifier.size(24.dp)); Text(title, Modifier.weight(1f).padding(horizontal = 10.dp), color = ink); Switch(checked, change) } } }
 @Composable private fun DeveloperLink(surface: Color, ink: Color, iconRes: Int, label: String, sub: String, url: String, fallbackUrl: String? = null, targetPackage: String? = null) {
     val context = LocalContext.current
     Card(Modifier.fillMaxWidth().padding(bottom = 8.dp).clickable {
