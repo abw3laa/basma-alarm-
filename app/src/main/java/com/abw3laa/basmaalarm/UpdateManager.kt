@@ -156,10 +156,11 @@ internal object UpdateManager {
 
     private fun resolveMediaFireWithWebView(context: Context, info: UpdateInfo, callback: (File?, String) -> Unit) {
         val activity = context as? android.app.Activity
-        if (activity == null || activity.isFinishing) { callback(null, "resolver_unavailable"); return }
+        if (activity == null || activity.isFinishing || activity.isDestroyed) { callback(null, "resolver_unavailable"); return }
         val completed = AtomicBoolean(false)
         val main = Handler(Looper.getMainLooper())
         var attempts = 0
+        val captured = AtomicBoolean(false)
         var web: WebView? = null
         var parent: ViewGroup? = null
         var timeout: Runnable? = null
@@ -178,11 +179,12 @@ internal object UpdateManager {
             val normalized = candidate.replace("\\u0026", "&").replace("\\/", "/").replace("&amp;", "&")
             val uri = runCatching { Uri.parse(normalized) }.getOrNull() ?: return false
             if (!UpdateManifestValidator.isOfficialDownloadUrl(normalized)) return false
+            if (completed.get() || !captured.compareAndSet(false, true)) return true
             enqueue(context, info, normalized, callback = { file, state -> finish(file, state) })
             return true
         }
         fun evaluateAndRetry() {
-            if (completed.get()) return
+            if (completed.get() || captured.get()) return
             val w = web ?: return
             attempts++
             val script = """(function(){var a=document.getElementsByTagName('a'),i,u,b;function ok(s){return /^https:\/\/download[^/?#]*\.mediafire\.com\//i.test(s)&&/\.apk(?:$|[?#])/i.test(s)}for(i=0;i<a.length;i++){u=a[i].href||'';if(ok(u))return u}b=document.getElementById('downloadButton');if(b&&ok(b.href||''))return b.href;return ''})()"""
@@ -194,7 +196,7 @@ internal object UpdateManager {
             }
         }
         main.post {
-            if (activity.isFinishing) { finish(null, "resolver_unavailable"); return@post }
+            if (activity.isFinishing || activity.isDestroyed) { finish(null, "resolver_unavailable"); return@post }
             val container = activity.findViewById<ViewGroup>(android.R.id.content)
             val view = WebView(activity).apply {
                 settings.javaScriptEnabled = true

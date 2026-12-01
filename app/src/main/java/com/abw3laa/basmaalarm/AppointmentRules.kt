@@ -65,6 +65,14 @@ object AppointmentRules {
         else -> AppointmentState.MISSED
     }
 
+    /** Reject alarms for deleted/edited cycles, or reminders delivered outside the valid window. */
+    fun canDeliver(start: LocalDate, intervalDays: Int, count: Int, completed: Set<Long>, baseDay: Long, today: LocalDate, preNotice: Boolean): Boolean {
+        if (baseDay in completed) return false
+        val occurrence = (0 until count.coerceAtLeast(0)).firstOrNull { start.plusDays(it.toLong() * intervalDays.coerceAtLeast(1)).toEpochDay() == baseDay } ?: return false
+        val base = start.plusDays(occurrence.toLong() * intervalDays.coerceAtLeast(1))
+        return if (preNotice) today == base.minusDays(1) else !today.isBefore(base) && !today.isAfter(base.plusDays(2))
+    }
+
     fun canConfirm(occurrence: AppointmentOccurrence, today: LocalDate): Boolean =
         !today.isBefore(occurrence.baseDate) && !today.isAfter(occurrence.windowEnd)
 }
